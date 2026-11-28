@@ -10,6 +10,6 @@ class InlineComment(BaseModel):
     issue_description: str = Field(description="Clear explanation of the flaw or bottleneck")
     suggested_code: str = Field(description="Exact replacement code for the GitHub suggestion block")
 
-class PRReviewOutput(BaseModel):
+class ReviewOutput(BaseModel):
     summary: str = Field(description="2-sentence executive summary of the review")
     comments: List[InlineComment] = Field(description="List of inline code suggestions")
