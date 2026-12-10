@@ -26,6 +26,7 @@ async function handlePullRequest(event) {
         const owner = payload.repository.owner.login;
         const repo = payload.repository.name;
         const pull_number = payload.pull_request.number;
+        const commit_id = payload.pull_request.head.sha;
 
         console.log("PR #" + pull_number + " on " + owner + "/" + repo);
 
@@ -41,6 +42,9 @@ async function handlePullRequest(event) {
 
         const files = parseDiff(rawDiff);
 
+        const reviewComments = [];  // inline comments to post
+        const summaries = [];       // semmaries per chunk
+
         for (const file of files) {
             if (file.deleted || !file.to) {
                 continue; // skip deleted files
@@ -48,21 +52,23 @@ async function handlePullRequest(event) {
 
             for (const chunk of file.chunks) {
                 // building text with line numbers
-                const lines = [];
+                const addedLines = [];    // line no. where code was added
+                const textLines = [];     // lines of text we send to AI
 
                 for (const change of chunk.changes) {
                     if (change.type === "del") {
-                        lines.push("(removed): " + change.content);
+                        textLines.push("(removed): " + change.content);
                     }
                     else if (change.type === "add") {
-                        lines.push("Line " + change.ln + ": " + change.content);
+                        textLines.push("Line " + change.ln + ": " + change.content);
+                        addedLines.push(change.ln);
                     }
                     else {
-                        lines.push("Line " + change.ln2 + ": " + change.content);
+                        textLines.push("Line " + change.ln2 + ": " + change.content);
                     }
                 }
 
-                const annotatedDiff = lines.join("\n");
+                const annotatedDiff = textLines.join("\n");
 
                 // sending to the Python AI server
                 const aiResponse = await axios.post(
@@ -75,11 +81,78 @@ async function handlePullRequest(event) {
                 );
                 const review = aiResponse.data;
 
-                console.log("AI Summary for " + file.to + ":", review.summary);
+                console.log("AI comments:", JSON.stringify(review.comments));
+                console.log("Added lines:", addedLines);
+
+                summaries.push("**" + file.to + "**\n" + review.summary);
+
+                
+                  if (Array.isArray(review.comments)) {
+                    for (const item of review.comments) {
+                        const startLine = Number(item.line_start);
+                        const endLine = Number(item.line_end);
+
+                        // build the comment text from the fields Python sends
+                        let commentBody =
+                            "**" + item.severity + " | " + item.category + "**\n\n" +
+                            item.issue_description;
+
+                        if (item.suggested_code) {
+                            commentBody += "\n\n**Suggested fix:**\n```js\n" + item.suggested_code + "\n```";
+                        }
+
+                        // GitHub needs the END line of the range to be an added line
+                        if (addedLines.includes(endLine)) {
+                            const comment = {
+                                path: file.to,
+                                line: endLine,
+                                side: "RIGHT",
+                                body: commentBody,
+                            };
+
+                            // multi-line comment: also tell GitHub where the range starts
+                            if (startLine < endLine && addedLines.includes(startLine)) {
+                                comment.start_line = startLine;
+                                comment.start_side = "RIGHT";
+                            }
+
+                            reviewComments.push(comment);
+                        }
+                    }
+
+                }
             }
+            
         }
-    }catch (err) {
-        console.error("Error handling pull request:", err.response ?.data || err.message);
+        const reviewBody =
+            "### 🤖 AI Code Review Summary\n\n" + summaries.join("\n\n");
+        try {
+            await octokit.rest.pulls.createReview({
+                owner,
+                repo,
+                pull_number,
+                commit_id,
+                event: "COMMENT",
+                body: reviewBody,
+                comments: reviewComments,   // an empty list is fine
+            });
+            console.log("Posted review with " + reviewComments.length + " inline comment(s)");
+        } catch (err) {
+            // if GitHub rejects an inline comment, post only the summary
+            console.error("Inline comments failed:", err.response?.data || err.message);
+            await octokit.rest.pulls.createReview({
+                owner,
+                repo,
+                pull_number,
+                commit_id,
+                event: "COMMENT",
+                body: reviewBody,
+            });
+            console.log("Posted summary-only review");
+        }
+    }
+    catch (err) {
+        console.error("Error handling pull request:", err.response?.data || err.message);
     }
 }
 
