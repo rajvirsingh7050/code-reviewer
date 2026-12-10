@@ -7,6 +7,7 @@ from langchain_text_splitters import Language
 from chains import full_chain
 from schemas import ReviewOutput
 from rag_indexer import build_repo_vector_store
+from chains import full_chain
 
 load_dotenv()
 
@@ -51,7 +52,7 @@ def review_diff_hunk(req: ReviewHunkRequest):
         [f"// From {d.metadata['file_path']}\n{d.page_content}" for d in docs]
     )
 
-    return full_review_chain.invoke({
+    return full_chain.invoke({
         "file_path": req.file_path,
         "diff_hunk": req.diff_hunk,
         "repo_context": repo_context,
